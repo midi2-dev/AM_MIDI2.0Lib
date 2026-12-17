@@ -12,6 +12,8 @@ Group is set to the current group of the translated UMP
 ### void UMPStreamParse(uint32_t UMP)
 Process incoming UMP's
 
+Keep the converter between calls for the same stream. A non-Real-Time message that interrupts SysEx7 on the same Group closes it with `F7`. The converter ignores late Continue and End packets on that Group until a new Start or Complete. Real-Time messages, groupless messages, and messages on other Groups do not interrupt it. `resetBuffer()` clears this state for all Groups.
+
 ### bool availableBS()
 Check if there are available Byte Stream bytes available.
 

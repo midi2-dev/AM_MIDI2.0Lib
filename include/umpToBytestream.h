@@ -25,12 +25,14 @@
 #include <cstdint>
 #include "utils.h"
 
-#define UMPTOBS_BUFFER 12
+// One EOX followed by up to four three-byte CCs for an RPN or NRPN.
+#define UMPTOBS_BUFFER 13
 
 class umpToBytestream{
 
 	private:
         uint8_t mType;
+        uint8_t messageGroup;
         uint32_t ump64word1;
 
         uint8_t UMPPos=0;
@@ -40,6 +42,8 @@ class umpToBytestream{
 		int bufferLength = 0;
 
         uint8_t lastRunningStatus = 255;
+        enum class Sysex7State : uint8_t { Idle, Open, Interrupted };
+        Sysex7State sysex7[16];
         uint8_t lastRPN_MSB[16];
         uint8_t lastRPN_LSB[16];
         uint8_t lastNRPN_MSB[16];
@@ -52,6 +56,15 @@ class umpToBytestream{
 				writeIndex = 0;
 			}
 		}
+
+        void interruptSysex7() {
+            if (sysex7[group] == Sysex7State::Open) {
+                bsOut[writeIndex] = SYSEX_STOP;
+                increaseWrite();
+                lastRunningStatus = 255;
+                sysex7[group] = Sysex7State::Interrupted;
+            }
+        }
 
         void checkRunningStatusAndAddByte(uint8_t stsCh)
 		{
@@ -87,6 +100,7 @@ class umpToBytestream{
             writeIndex = 0;
             bufferLength = 0;
             lastRunningStatus = 255;
+            for (auto &state : sysex7) state = Sysex7State::Idle;
             for (int ch = 0; ch < 16; ch++) {
                 lastRPN_MSB[ch] = 255;
                 lastRPN_LSB[ch] = 255;
@@ -110,11 +124,13 @@ class umpToBytestream{
 		}
 
         void UMPStreamParse(uint32_t UMP) {
+            // Keep the first word's Group even if the caller changes the public output field.
+            if (UMPPos == 0) messageGroup = (UMP >> 24) & 0xF;
+            group = messageGroup;
             switch(UMPPos){
                 case 0: { //First UMP Packet
                     //First part of a UMP Message
                     mType = UMP >> 28;
-                    group = UMP >> 24 & 0xF;
                     switch (mType) {
                         case UMP_UTILITY: //32 bits Utility Messages
                         case 0x6: //32 Reserved
@@ -134,6 +150,7 @@ class umpToBytestream{
                                 return;
                             }
 
+                            if (sysByte < TIMINGCLOCK) interruptSysex7();
                             bsOut[writeIndex] = sysByte;
                             increaseWrite();
                             if (sysByte== 0xF1 ||sysByte == 0xF2 || sysByte == 0xF3) {
@@ -153,6 +170,7 @@ class umpToBytestream{
                             if(filterByGroup<16 && group != filterByGroup){
                                 return;
                             }
+                            interruptSysex7();
                             uint8_t stsCh = UMP >> 16 & 0xFF;
 
                             checkRunningStatusAndAddByte(stsCh);
@@ -195,9 +213,14 @@ class umpToBytestream{
 
 
                             if (status <= 1) {
+                                interruptSysex7();
                                 bsOut[writeIndex] = SYSEX_START;
                                 increaseWrite();
+                            } else if (sysex7[group] == Sysex7State::Interrupted) {
+                                // A late tail would be data for the new running status.
+                                return;
                             }
+                            sysex7[group] = (status == 1 || status == 2) ? Sysex7State::Open : Sysex7State::Idle;
                             if (numSysexbytes > 0) {
                                 bsOut[writeIndex] = ump64word1 >> 8 & 0x7F;
                                 increaseWrite();
@@ -235,6 +258,7 @@ class umpToBytestream{
                             if(filterByGroup<16 && group != filterByGroup){
                                 return;
                             }
+                            interruptSysex7();
                             uint8_t status = ump64word1 >> 16 & 0xF0;
                             uint8_t channel = ump64word1 >> 16 & 0xF;
                             uint8_t val1 = ump64word1 >> 8 & 0x7F;
@@ -374,6 +398,11 @@ class umpToBytestream{
                 }
                 case 3:{
                     UMPPos = 0;
+                    // Grouped data and Flex Data interrupt even without a byte translation.
+                    if ((mType == UMP_DATA || mType == UMP_FLEX_DATA)
+                        && (filterByGroup >= 16 || group == filterByGroup)) {
+                        interruptSysex7();
+                    }
                     break;
                 }
             }

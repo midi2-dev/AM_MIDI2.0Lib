@@ -75,6 +75,18 @@ class bytestreamToUMP{
 			}
 		}
 
+		void writeSysex7(uint8_t status) {
+			umpMess[writeIndex] = (uint32_t(UMP_SYSEX7) << 28) | (uint32_t(defaultGroup) << 24)
+				| (uint32_t(status) << 20) | (uint32_t(sysex7Pos) << 16)
+				| (uint32_t(sysex[0]) << 8) | sysex[1];
+			increaseWrite();
+			umpMess[writeIndex] = (uint32_t(sysex[2]) << 24) | (uint32_t(sysex[3]) << 16)
+				| (uint32_t(sysex[4]) << 8) | sysex[5];
+			increaseWrite();
+			sysex7Pos = 0;
+			M2Utils::clear(sysex, 0, sizeof(sysex));
+		}
+
 	public:
 		uint8_t defaultGroup = 0;
 		bool enableRunningStatus = true;
@@ -120,73 +132,41 @@ class bytestreamToUMP{
 
 		void dumpSysex7State(bool reset) {
 			if (sysex7State > 0 && sysex7Pos > 0) {
-				//Then dump current bytes
-				umpMess[writeIndex] = ((UMP_SYSEX7 << 4) + defaultGroup + 0L) << 24;
-				umpMess[writeIndex] +=  (sysex7State + 0L) << 20;
-				umpMess[writeIndex] +=  ((sysex7Pos + 0L) << 16);
-				umpMess[writeIndex] += (sysex[0] << 8) + sysex[1];
-				increaseWrite();
-				umpMess[writeIndex] = ((sysex[2] + 0L) << 24) + ((sysex[3] + 0L)<< 16) + (sysex[4] << 8) + sysex[5] + 0L;
-				increaseWrite();
-				M2Utils::clear(sysex, 0, sizeof(sysex));
-				if (sysex7State==1)sysex7State=2;
+				writeSysex7(sysex7State);
+				sysex7State = 2;
 			}
 
 			if (reset)sysex7State = 1;
-			sysex7Pos = 0;
 		}
 		
 		void bytestreamParse(uint8_t midi1Byte){
-			if (midi1Byte == TUNEREQUEST
-                || midi1Byte ==  TIMINGCLOCK
-                || midi1Byte ==  SEQSTART
-                || midi1Byte ==  SEQCONT
-                || midi1Byte ==  SEQSTOP
-                || midi1Byte ==  ACTIVESENSE
-                || midi1Byte ==  SYSTEMRESET
-                ) {
-				bsToUMP(midi1Byte,0,0);
+			if (midi1Byte >= TIMINGCLOCK) {
+				// Undefined Real-Time bytes are ignored without changing parser state.
+				if (midi1Byte != 0xF9 && midi1Byte != 0xFD) {
+					bsToUMP(midi1Byte,0,0);
+				}
 				return;
 			}
 
 			if (midi1Byte & NOTE_OFF) { // Status byte received
-				if (sysex7State>=1 && midi1Byte != SYSEX_STOP){
-					dumpSysex7State(true);
-					sysex7State = 0;
+				// M2-104-UM 7.7: close the previous message before the new status.
+				// Ignore a repeated empty F0, but preserve F0 F7 and an empty End
+				// if a buffer flush has already sent Start.
+				if (sysex7State == 2) {
+					writeSysex7(3);
+				} else if (sysex7State == 1 && (sysex7Pos || midi1Byte == SYSEX_STOP)) {
+					writeSysex7(0);
 				}
+				sysex7State = midi1Byte == SYSEX_START ? 1 : 0;
 				d0 = midi1Byte;
 				d1 = 255;
-				if (midi1Byte == SYSEX_START){
-					dumpSysex7State(true);
+				if (midi1Byte == TUNEREQUEST) {
+					bsToUMP(midi1Byte,0,0);
+					d0 = 0;
 				}
-                else if (midi1Byte == SYSEX_STOP){
-                	if (sysex7State == 0) {
-                		//This is a bad Sysex End Byte - received before a 0xF0
-                		return;
-                	}
-                    umpMess[writeIndex] = ((UMP_SYSEX7 << 4) + defaultGroup + 0L) << 24;
-                    umpMess[writeIndex] +=  ((sysex7State == 1?0:3) + 0L) << 20;
-                    umpMess[writeIndex] +=  ((sysex7Pos + 0L) << 16) ;
-                    umpMess[writeIndex] += (sysex[0] << 8) + sysex[1];
-                    increaseWrite();
-                    umpMess[writeIndex] = ((sysex[2] + 0L) << 24) + ((sysex[3] + 0L)<< 16) + (sysex[4] << 8) + sysex[5];
-                    increaseWrite();
-                    sysex7State = 0;
-                	sysex7Pos = 0;
-                    M2Utils::clear(sysex, 0, sizeof(sysex));
-                }
 			} else if(sysex7State >= 1){
-				if(sysex7Pos%6 == 0 && sysex7Pos !=0){
-                    umpMess[writeIndex] = ((UMP_SYSEX7 << 4) + defaultGroup + 0L) << 24;
-					umpMess[writeIndex] +=  (sysex7State + 0L) << 20;
-					umpMess[writeIndex] +=  6L << 16;
-					umpMess[writeIndex] += (sysex[0] << 8) + sysex[1];
-					increaseWrite();
-					umpMess[writeIndex] = ((sysex[2] + 0L) << 24) + ((sysex[3] + 0L)<< 16) + (sysex[4] << 8) + sysex[5] + 0L;
-					increaseWrite();
-					M2Utils::clear(sysex, 0, sizeof(sysex));
-					sysex7State=2;
-					sysex7Pos=0;
+				if (sysex7Pos == sizeof(sysex)) {
+					dumpSysex7State(false);
 				}
                 sysex[sysex7Pos++] = midi1Byte;
 			}
@@ -208,7 +188,7 @@ class bytestreamToUMP{
                 	if (!(enableRunningStatus && d0 < SYSEX_START)){
                 		d0 = 0;
                 	}
-                } else if (d0 == 0xF4 || d0 == 0xF5 || d0 == 0xFD || d0==0xF9) {
+                } else if (d0 == 0xF4 || d0 == 0xF5) {
                     resetBuffer();
                 } else if (d0 < SYSEX_START || d0 == SPP) { // First data byte
                     d1=midi1Byte;
