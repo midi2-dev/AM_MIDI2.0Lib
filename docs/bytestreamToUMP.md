@@ -22,6 +22,8 @@ issues with Some devices that do not send LSB Data vale (CC #38).
 ### void bytestreamParse(uint8_t midi1Byte)
 Process incoming MIDI 1.0 Byte stream
 
+A non-Real-Time status ends an open SysEx before the new message is processed. Pending data becomes a Complete packet, or an End if a Start was already sent. Tune Request (`F6`) ends SysEx and cancels running status. Timing Clock (`F8`) does neither. Use `dumpSysex7State(false)` to flush a partial packet at a buffer boundary without ending the message.
+
 ### bool availableUMP()
 Check if there are available UMP packets after processing the Byte Stream
 

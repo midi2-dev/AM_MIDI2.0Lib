@@ -36,8 +36,7 @@ void passFail (uint32_t v1, uint32_t v2)
 
 void testRun_bsToUmp(const char* heading, uint8_t *bytes, int btyelength, uint32_t * testCheck, int outlength)
 {
-    va_list args;
-    vprintf (heading, args);
+    printf("%s", heading);
 
     int testCounter = 0;
 
@@ -48,7 +47,8 @@ void testRun_bsToUmp(const char* heading, uint8_t *bytes, int btyelength, uint32
             uint32_t ump = BS2UMP.readUMP();
             //printf(" UMP out %#08x \n", ump);
             //ump contains a ump 32 bit value. UMP messages that have 64bit will produce 2 UMP words
-            passFail (ump, testCheck[testCounter++]);
+            if(testCounter < outlength) passFail(ump, testCheck[testCounter]);
+            testCounter++;
 
         }
     }
@@ -58,8 +58,7 @@ void testRun_bsToUmp(const char* heading, uint8_t *bytes, int btyelength, uint32
 
 void testRun_umpToBs(const char* heading, uint8_t *testBytes, uint32_t * umps, int umplength, int outlength)
 {
-    va_list args;
-    vprintf (heading, args);
+    printf("%s", heading);
 
     int testCounter = 0;
 
@@ -68,7 +67,8 @@ void testRun_umpToBs(const char* heading, uint8_t *testBytes, uint32_t * umps, i
         while(UMP2BS.availableBS()){
             uint8_t byte = UMP2BS.readBS();
             //ump contains a ump 32 bit value. UMP messages that have 64bit will produce 2 UMP words
-            passFail (byte, testBytes[testCounter++]);
+            if(testCounter < outlength) passFail(byte, testBytes[testCounter]);
+            testCounter++;
 
         }
     }
@@ -225,10 +225,9 @@ int main(){
 
     uint32_t expectedWordsF7F7[] =
     {
-        0x30150102, 0x03040500,                             // Scenario 1: Just SysEx Start - No End.
-        0x30161112, 0x13141516, 0x30221718, 0x00000000,     // Scenario 2: SysEx Start + Continue with 8 data bytes, no F7, so no SysEx End
-        0x30052122, 0x23242500,                             // Scenario 3: SysEx Complete in one message with 5 data bytes
-                                                            // Scenario 3: Extra F7 causes data corruption currently. Should just be ignored, but produces a 30350000 - using same data byte count as previous message
+        0x30050102, 0x03040500,                             // Complete before the next F0
+        0x30161112, 0x13141516, 0x30321718, 0x00000000,     // Start + End before the next F0
+        0x30052122, 0x23242500,                             // Ignore the extra F7
         0x30043132, 0x33340000,                             // Scenario 4:  SysEx Complete in one message with 4 data bytes
 
     };
@@ -242,7 +241,7 @@ int main(){
 
     uint32_t expectedWordsF790[] =
     {
-        0x30151122, 0x0703C7F00,                             // Scenario 1: Just SysEx Start - No End.
+        0x30051122, 0x703C7F00,                             // Complete before Note On
         0x20903E7F
     };
 
@@ -256,7 +255,7 @@ int main(){
 
     uint32_t expectedWordsF7902[] =
     {
-        0x30121122, 0x00000000,                             // Scenario 1: Just SysEx Start - No End.
+        0x30021122, 0x00000000,                             // Complete before Note On
         0x20903C7F,
         0x20903E7F
     };
@@ -270,7 +269,7 @@ int main(){
 
     uint32_t expectedWordsF7903[] =
     {
-        0x30121112, 0x00000000,                             // Scenario 1: Just SysEx Start - No End.
+        0x30021112, 0x00000000,                             // Complete before the next F0
         0x30043132, 0x33340000,
     };
 
@@ -285,12 +284,26 @@ int main(){
     uint32_t expectedWordsF7904[] =
     {
         0x30160102, 0x03040506,                             // Start, buffer full
-        0x30220708, 0x00000000,                             // Continue with the bytes held when 0x90 arrived
+        0x30320708, 0x00000000,                             // End with the bytes held when 0x90 arrived
         0x20903C7F
     };
 
     testRun_bsToUmp(" Test 17 BAD sysex with  F0, 8 bytes, 90 : ", bytesF7904, 12, expectedWordsF7904,5);
 
+    uint8_t tune[] = {0xF0, 0x11, 0xF6, 0x22, 0xF7, 0x90, 0x3C, 0x7F, 0xF6, 0x40, 0x42};
+    uint32_t tuneWords[] = {0x30011100, 0, 0x10F60000, 0x20903C7F, 0x10F60000};
+    testRun_bsToUmp(" Tune Request ends SysEx and cancels running status: ", tune, 11, tuneWords, 5);
+
+    uint8_t rtBytes[] = {0xF0, 0x11, 0xF9, 0x22, 0xFD, 0xF7, 0xF0, 0xF7};
+    uint32_t rtWords[] = {0x30021122, 0, 0x30000000, 0};
+    testRun_bsToUmp(" Ignore undefined Real-Time without interrupting SysEx: ", rtBytes, 8, rtWords, 4);
+
+    BS2UMP.bytestreamParse(0xF0);
+    BS2UMP.bytestreamParse(0x11);
+    BS2UMP.dumpSysex7State(false);
+    uint8_t afterFlush[] = {0x90, 0x3C, 0x7F};
+    uint32_t flushWords[] = {0x30111100, 0, 0x30300000, 0, 0x20903C7F};
+    testRun_bsToUmp(" Interrupt after a buffer flush: ", afterFlush, 3, flushWords, 5);
 
 
     //******** UMP ByteSteam  ***************
@@ -306,6 +319,34 @@ int main(){
     //UMP2BS.debug = true;
     testRun_umpToBs(" Test 9 Bad Data : ", bytes5_bad,  tests5_bad, 1,0);
     testRun_umpToBs(" ReTest 5 Note On: ", bytes5, tests5, 2,6);
+
+    uint32_t interrupted[] = {0x30121122, 0, 0x20903C7F, 0x30223344, 0, 0x30325566, 0, 0x30017700, 0};
+    uint8_t interruptedBytes[] = {0xF0, 0x11, 0x22, 0xF7, 0x90, 0x3C, 0x7F, 0xF0, 0x77, 0xF7};
+    testRun_umpToBs(" Note On cancels SysEx, ignore its tail: ", interruptedBytes, interrupted, 9, 10);
+
+    uint32_t interleaved[] = {0x30111100, 0, 0x31112200, 0, 0x10F80000, 0, 0x30213300, 0,
+                              0x10F60000, 0x30314400, 0, 0x31315500, 0};
+    uint8_t interleavedBytes[] = {0xF0, 0x11, 0xF0, 0x22, 0xF8, 0x33, 0xF7, 0xF6, 0x55, 0xF7};
+    testRun_umpToBs(" Only interrupt the same group: ", interleavedBytes, interleaved, 13, 10);
+
+    uint32_t rpnInterrupt[] = {0x30110100, 0, 0x40200001, 0, 0x30310200, 0};
+    uint8_t rpnBytes[] = {0xF0, 1, 0xF7, 0xB0, 101, 0, 0xB0, 100, 1, 0xB0, 6, 0, 0xB0, 38, 0};
+    testRun_umpToBs(" End plus a full RPN fits in the output buffer: ", rpnBytes, rpnInterrupt, 6, 15);
+
+    uint32_t streamAndFlex[] = {0x30111100, 0, 0xF0000000, 0, 0, 0, 0x30212200, 0,
+                                0xD0100000, 0, 0, 0, 0x30313300, 0, 0x30114400, 0, 0x30315500, 0};
+    uint8_t streamAndFlexBytes[] = {0xF0, 0x11, 0x22, 0xF7, 0xF0, 0x44, 0x55, 0xF7};
+    testRun_umpToBs(" Groupless Stream preserves SysEx, Flex Data interrupts: ", streamAndFlexBytes, streamAndFlex, 18, 8);
+
+    UMP2BS.setFilterGroup(15);
+    uint32_t filtered[] = {0x3F111100, 0, 0x20903C7F, 0x3F212200, 0, 0x1FF30100, 0x3F313300, 0, 0x3F114400, 0};
+    uint8_t filteredBytes[] = {0xF0, 0x11, 0x22, 0xF7, 0xF3, 1, 0xF0, 0x44};
+    testRun_umpToBs(" Filter another Group, interrupt with Song Select, then restart: ", filteredBytes, filtered, 10, 8);
+    UMP2BS.resetBuffer();
+    uint32_t afterReset[] = {0x2F903C7F};
+    uint8_t noteBytes[] = {0x90, 0x3C, 0x7F};
+    testRun_umpToBs(" Reset forgets open SysEx: ", noteBytes, afterReset, 1, 3);
+    UMP2BS.setFilterGroup(255);
 
     //***** UMP2M1 *************
     printf("UMP to MIDI 1 Protocol \n");

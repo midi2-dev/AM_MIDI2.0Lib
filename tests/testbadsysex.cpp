@@ -28,8 +28,7 @@ void passFail (uint32_t v1, uint32_t v2)
 
 void testRun_bsToUmp(const char* heading, uint8_t *bytes, int btyelength, uint32_t * testCheck, int outlength)
 {
-    va_list args;
-    vprintf (heading, args);
+    printf("%s", heading);
 
     int testCounter = 0;
 
@@ -42,7 +41,8 @@ void testRun_bsToUmp(const char* heading, uint8_t *bytes, int btyelength, uint32
         while(BS2UMP.availableUMP()){
             uint32_t ump = BS2UMP.readUMP();
             //ump contains a ump 32 bit value. UMP messages that have 64bit will produce 2 UMP words
-            passFail (ump, testCheck[testCounter++]);
+            if(testCounter < outlength) passFail(ump, testCheck[testCounter]);
+            testCounter++;
 
         }
     }
@@ -70,7 +70,7 @@ int main(){
     //******** ByteSteam to UMP ***************
     printf("ByteSteam to UMP \n");
     uint8_t bytes1[] = {0xf0, 0x11 ,0x22 ,0x33, 0xf0, 0x44, 0x55, 0xf7};
-    uint32_t tests1[] = {0x30131122, 0x33000000, 0x30024455, 0x00000000};
+    uint32_t tests1[] = {0x30031122, 0x33000000, 0x30024455, 0x00000000};
 
     testRun_bsToUmp(" Bad Sysex 1: ", bytes1, 8, tests1,4);
 
